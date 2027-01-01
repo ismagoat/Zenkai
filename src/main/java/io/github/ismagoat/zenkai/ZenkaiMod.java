@@ -17,6 +17,18 @@ public final class ZenkaiMod implements ModInitializer {
 	public void onInitialize() {
 		Config.load();
 		Net.register();
+		Progress.register();
+		Magic.register();
+		Away.register();
+		Servants.register();
+		ScrollItem.register();
+		Grimoire.register();
+		BrewItem.register();
+		BookItem.register();
+		Boss.register();
+		Duel.register();
+		Wild.register();
+		ZenkaiCommand.register();
 		Engine.register();
 	}
 }

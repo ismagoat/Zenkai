@@ -2,7 +2,7 @@
 	"required": true,
 	"package": "io.github.ismagoat.zenkai.mixin",
 	"compatibilityLevel": "JAVA_25",
-	"mixins": ["MannequinAccessor"],
-	"client": ["PlayerModelMixin"],
+	"mixins": ["GiantMixin", "ItemStackMixin", "LivingEntityMixin", "MannequinAccessor", "MeleeAttackGoalMixin", "MobAccessor", "MobMixin", "VillagerMixin"],
+	"client": ["CameraMixin", "IllagerModelMixin", "IronGolemModelMixin", "ItemInHandRendererMixin", "LivingEntityRendererMixin", "MinecraftMixin", "MouseHandlerMixin", "PlayerModelMixin", "WardenModelMixin", "ZombieModelMixin"],
 	"injectors": { "defaultRequire": 1 }
 }

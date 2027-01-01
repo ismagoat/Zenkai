@@ -60,10 +60,11 @@ final class Draw {
 		if (s.n > 0) out.submitCustomGeometry(pose, RenderTypes.debugQuads(), (at, vc) -> {
 			for (int i = 0; i < s.n; i++) vc.addVertex(at, s.xyz[i * 3], s.xyz[i * 3 + 1], s.xyz[i * 3 + 2]).setColor(s.color[i]);
 		});
-		if (l.n > 0) out.submitCustomGeometry(pose, RenderTypes.dragonRays(), (at, vc) -> {
+		// one order each: within the same one, the game draws in an order that changes from one launch to the next
+		if (l.n > 0) out.order(1).submitCustomGeometry(pose, RenderTypes.dragonRays(), (at, vc) -> {
 			for (int i = 0; i < l.n; i++) vc.addVertex(at, l.xyz[i * 3], l.xyz[i * 3 + 1], l.xyz[i * 3 + 2]).setColor(l.color[i]);
 		});
-		if (k.n > 0) out.order(1).submitCustomGeometry(pose, RenderTypes.debugQuads(), (at, vc) -> {
+		if (k.n > 0) out.order(2).submitCustomGeometry(pose, RenderTypes.debugQuads(), (at, vc) -> {
 			for (int i = 0; i < k.n; i++) vc.addVertex(at, k.xyz[i * 3], k.xyz[i * 3 + 1], k.xyz[i * 3 + 2]).setColor(k.color[i]);
 		});
 	}
@@ -82,8 +83,12 @@ final class Draw {
 	// ---- primitives (visible from both sides) ----
 
 	static void tri(Vec3 a, int ca, Vec3 b, int cb, Vec3 c, int cc) {
-		light.add(a, ca); light.add(b, cb); light.add(c, cc);
-		light.add(a, ca); light.add(c, cc); light.add(b, cb);
+		// the game hides the back of these: only the side the camera sees is worth sending
+		double ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z, vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+		double front = (uy * vz - uz * vy) * (camera.x - a.x) + (uz * vx - ux * vz) * (camera.y - a.y) + (ux * vy - uy * vx) * (camera.z - a.z);
+		light.add(a, ca);
+		if (front >= 0) { light.add(b, cb); light.add(c, cc); }
+		else { light.add(c, cc); light.add(b, cb); }
 	}
 
 	static void lightQuad(Vec3 a, int ca, Vec3 b, int cb, Vec3 c, int cc, Vec3 d, int cd) {
@@ -153,6 +158,14 @@ final class Draw {
 		Vec3 sa = side.scale(wa), sb = side.scale(wb);
 		any(add, a.subtract(sa), ea, a, ca, b, cb, b.subtract(sb), eb);
 		any(add, a, ca, a.add(sa), ea, b.add(sb), eb, b, cb);
+	}
+
+	/** Plain thin line turned to the camera: four times lighter than a ribbon, for what is drawn by the hundred. */
+	static void line(Vec3 a, Vec3 b, double w, int c) {
+		Vec3 side = b.subtract(a).cross(camera.subtract(a));
+		if (side.lengthSqr() < 1e-9) return;
+		side = side.normalize().scale(w);
+		lightQuad(a.subtract(side), c, a.add(side), c, b.add(side), c, b.subtract(side), c);
 	}
 
 	/** Round tube, for beams seen from any angle, even from inside. */

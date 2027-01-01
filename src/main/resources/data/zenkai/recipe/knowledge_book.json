@@ -1,0 +1,18 @@
+{
+	"type": "minecraft:crafting_shapeless",
+	"category": "misc",
+	"ingredients": [
+		"zenkai:scroll_infini",
+		"zenkai:scroll_tranchant",
+		"zenkai:scroll_ombres",
+		"zenkai:scroll_end",
+		"minecraft:book",
+		"zenkai:scroll_sang",
+		"zenkai:scroll_jugement",
+		"zenkai:scroll_lumiere",
+		"zenkai:scroll_digital"
+	],
+	"result": {
+		"id": "zenkai:knowledge_book"
+	}
+}

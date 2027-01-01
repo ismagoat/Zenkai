@@ -3,6 +3,7 @@ package io.github.ismagoat.zenkai.client;
 import static io.github.ismagoat.zenkai.client.Draw.*;
 
 import io.github.ismagoat.zenkai.FxKind;
+import io.github.ismagoat.zenkai.Hit;
 import io.github.ismagoat.zenkai.Shapes;
 import io.github.ismagoat.zenkai.client.ClientFx.Fx;
 import java.util.EnumSet;
@@ -21,9 +22,10 @@ import net.minecraft.world.phys.Vec3;
 final class FxRenderer {
 	enum Hand { RIGHT, LEFT, HIP, FRONT, FINGER }
 
-	private static final int WHITE = 0xFFFFFFFF;
+	static final int WHITE = 0xFFFFFFFF;
 	private static final Set<FxKind> HELD = EnumSet.of(FxKind.HAND_CHARGE, FxKind.RED_CHARGE, FxKind.PURPLE_CHARGE, FxKind.KAME_CHARGE,
-		FxKind.GENKI_CHARGE, FxKind.RASENGAN, FxKind.CHIDORI, FxKind.KATON_CHARGE, FxKind.CHARGE);
+		FxKind.GENKI_CHARGE, FxKind.RASENGAN, FxKind.CHIDORI, FxKind.KATON_CHARGE, FxKind.CHARGE, FxKind.MAGIC_CHARGE,
+		FxKind.SUN_CHARGE, FxKind.KIRIN_CHARGE, FxKind.SHURIKEN_CHARGE);
 
 	private FxRenderer() {}
 
@@ -55,12 +57,89 @@ final class FxRenderer {
 		};
 	}
 
+	/** Around a fist, wherever the gesture has it. */
+	private static Vec3 fist(Entity e, float pt, boolean right) {
+		return ClientFx.firstPerson(e) ? seen(Anims.arm(e.getId(), pt, right).end()) : fist(e, pt, right, Math.max(0, Anims.reach(e, pt, right)));
+	}
+
+	private static boolean giant(Entity e) {
+		return e instanceof net.minecraft.world.entity.animal.golem.IronGolem || e instanceof net.minecraft.world.entity.monster.warden.Warden;
+	}
+
+	/** Seen from outside: k = 0 hanging, 1 stretched out. */
+	private static Vec3 fist(Entity e, float pt, boolean right, float k) {
+		float yaw = e instanceof LivingEntity l ? Mth.rotLerp(pt, l.yBodyRotO, l.yBodyRot) : e.getViewYRot(pt);
+		Vec3 side = Vec3.directionFromRotation(0, yaw + (right ? 90 : -90));
+		// long arms, that reach the knees
+		if (giant(e)) return e.getPosition(pt).add(side.scale(0.78)).add(0, 0.5, 0).lerp(e.getPosition(pt).add(side.scale(0.55)).add(Vec3.directionFromRotation(0, yaw).scale(1.8)).add(0, 1.85, 0), k);
+		return e.getPosition(pt).add(side.scale(0.38)).add(0, e.isCrouching() ? 0.62 : 0.75, 0).lerp(hand(e, pt, right ? Hand.RIGHT : Hand.LEFT), k);
+	}
+
+	/** What a blow leaves behind it in the air: a line for a hand, a wider one for a foot, a circle for a sweep. */
+	private static void trails(Entity e, float pt, int c) {
+		Anims.Pose p = Anims.of(e.getId(), pt);
+		if (p == null) return;
+		boolean own = ClientFx.firstPerson(e);
+		int in = mix(c, WHITE, 0.55);
+		for (int i = -1; i <= 1; i += 2) {
+			float k = Anims.reach(e, pt, i > 0);
+			if (k < 0.2F) continue;
+			Vec3 from = own ? seen(Anims.rest(i > 0)) : fist(e, pt, i > 0, 0), to = fist(e, pt, i > 0);
+			ribbon(from.lerp(to, 0.25), to, 0.005, own ? 0.06 : 0.17, alpha(c, 0), alpha(in, 0.85 * k), true);
+		}
+		float kick = p.limb(Hit.KICK), low = p.limb(Hit.SWEEP);
+		Vec3 o = e.getPosition(pt), flat = Vec3.directionFromRotation(0, e.getViewYRot(pt));
+		if (kick > 0.2F) {
+			Anims.Limb leg = own ? Anims.leg(e.getId(), pt) : null;
+			Vec3 to = leg != null ? seen(leg.end()) : o.add(flat.scale(1.15 * kick)).add(0, 1.05, 0);
+			ribbon(own ? to.add(0, -0.5, 0) : o.add(0, 0.7, 0), to, 0.01, own ? 0.12 : 0.26, alpha(c, 0), alpha(in, 0.9 * kick), true);
+		}
+		if (low > 0.1F || p.hit() == Hit.TATSU) {
+			double r = p.hit() == Hit.TATSU ? 1.7 : 1.5, a = p.hit() == Hit.TATSU ? 0.7 : low;
+			ring(o.add(0, p.hit() == Hit.TATSU ? 1 : 0.18, 0), new Vec3(1, 0, 0), new Vec3(0, 0, 1), r * 0.7, r, alpha(c, 0), alpha(in, 0.8 * a), 30, true);
+		}
+	}
+
+	/** Where a point of the hand, which has its own field of view, shows in the world. */
+	private static Vec3 seen(Vec3 v) {
+		Minecraft mc = Minecraft.getInstance();
+		var cam = mc.gameRenderer.getMainCamera();
+		double k = Math.tan(Math.toRadians(cam.getFov() / 2)) / Math.tan(Math.toRadians(35));
+		return cam.position().add(new Vec3(cam.leftVector()).scale(-v.x * k)).add(new Vec3(cam.upVector()).scale(v.y * k)).add(new Vec3(cam.forwardVector()).scale(-v.z));
+	}
+
+	/** Three by five dots for each digit. */
+	private static final int[] DIGITS = {0b111101101101111, 0b010110010010111, 0b111001111100111, 0b111001111001111, 0b101101111001001,
+		0b111100111001111, 0b111100111101111, 0b111001010010010, 0b111101111101111, 0b111101111001111};
+
+	/** A number turned to the camera: black, with a red edge. */
+	private static void number(Vec3 at, int n, double dot, double a, int c) {
+		Vec3 look = facing(at), right = new Vec3(0, 1, 0).cross(look);
+		if (right.lengthSqr() < 1e-6) return;
+		right = right.normalize();
+		Vec3 up = look.cross(right), x = right, front = look.scale(0.01);
+		String s = "" + n;
+		for (int layer = 0; layer < 2; layer++) {
+			double grow = layer == 0 ? dot * 0.95 : dot * 0.5;
+			int color = layer == 0 ? alpha(c, a) : alpha(0x0A0004, a);
+			Vec3 o = layer == 0 ? at : at.add(front);
+			over(() -> {
+				for (int i = 0; i < s.length(); i++) for (int k = 0; k < 15; k++) {
+					if ((DIGITS[s.charAt(i) - '0'] >> 14 - k & 1) == 0) continue;
+					double dx = (i * 4 + k % 3 - (s.length() * 4 - 2) / 2.0) * dot, dy = (2 - k / 3) * dot;
+					Vec3 m = o.add(x.scale(dx)).add(up.scale(dy)), w = x.scale(grow), h = up.scale(grow);
+					quad(m.subtract(w).subtract(h), color, m.add(w).subtract(h), color, m.add(w).add(h), color, m.subtract(w).add(h), color);
+				}
+			});
+		}
+	}
+
 	/** In first person a big ball in the hand would hide everything. */
-	private static double near(Entity owner, double r) {
+	static double near(Entity owner, double r) {
 		return ClientFx.firstPerson(owner) ? Math.min(0.26, r) : r;
 	}
 
-	private static double out(double t) {
+	static double out(double t) {
 		t = Mth.clamp(t, 0, 1);
 		return 1 - (1 - t) * (1 - t) * (1 - t);
 	}
@@ -74,7 +153,8 @@ final class FxRenderer {
 		double stage = Mth.lerp(pt, f.showO, f.show), k0 = Math.min(1, stage);
 		if (stage > 1.01 && owner != null && HELD.contains(f.kind)) unstable(owner, pt, stage - 1, t, flick);
 		switch (f.kind) {
-			case HAND_CHARGE -> { if (owner != null) {
+			// not over the screen the caster is drawing on
+			case HAND_CHARGE -> { if (owner != null && !(ZenkaiClient.drawing() && ClientFx.firstPerson(owner))) {
 				Vec3 h = hand(owner, pt, Hand.RIGHT);
 				double r = near(owner, 0.06 + 0.4 * k0);
 				ball(h, r, c, 1);
@@ -83,10 +163,11 @@ final class FxRenderer {
 			} }
 			case BLUE_ORB -> {
 				double r = f.size * Math.min(1, t / 6) * (left < 5 ? left / 5 : 1);
-				ball(f.pos, r, c, 1);
-				over(() -> glow(f.pos, r * 0.45, 0xFF050A30, 0x00050A30, false));
-				swirl(f.pos, r * 3.2, t * 0.35, c, 5, -1);
-				sparks(f.pos, r * 1.6, 4, 0.05, alpha(0x9FC4FF, 0.9), flick, true);
+				Vec3 o = f.last.lerp(f.here, pt);
+				ball(o, r, c, 1);
+				over(() -> glow(o, r * 0.45, 0xFF050A30, 0x00050A30, false));
+				swirl(o, r * 3.2, t * 0.35, c, 5, -1);
+				sparks(o, r * 1.6, 4, 0.05, alpha(0x9FC4FF, 0.9), flick, true);
 			}
 			case RED_CHARGE -> { if (owner != null) {
 				Vec3 h = hand(owner, pt, Hand.FINGER);
@@ -141,9 +222,93 @@ final class FxRenderer {
 				RandomSource r = RandomSource.create(f.id * 991L);
 				double a = 1 - life, len = f.size * (0.8 + 0.5 * out(t / 3));
 				for (int i = 0; i < 2; i++) {
-					Vec3 along = unit(r).multiply(1, 0.6, 1).normalize().scale(len);
+					// a drawn cut leaves its own direction on whoever it crossed
+					Vec3 along = (i == 0 && f.side.lengthSqr() > 0 ? f.side : unit(r).multiply(1, 0.6, 1).normalize()).scale(len);
 					over(() -> ribbon(f.pos.subtract(along), f.pos.add(along), 0.07 * a, 0.02, alpha(0x180004, a), alpha(0x180004, a), false));
 					ribbon(f.pos.subtract(along), f.pos.add(along), 0.05 * a, 0.02, alpha(WHITE, a), alpha(c, a), true);
+				}
+			}
+			case CUT -> {
+				// flies along the line drawn on the screen, and opens with the distance
+				double d = Math.max(1, f.dir.length() * t);
+				Vec3 m = f.pos.add(f.dir.normalize().scale(d)), half = f.side.scale(d);
+				double w = (0.012 + 0.014 * f.size) * d + 0.02;
+				for (int i = -1; i <= 1; i += 2) {
+					Vec3 tip = m.add(half.scale(i));
+					ribbon(m, tip, w * 3, w * 0.4, alpha(0xFF2030, 0.75), alpha(0xFF2030, 0.2), true);
+					over(() -> ribbon(m, tip, w * 1.3, 0.01, 0xFF200508, 0xFF200508, false));
+					over(() -> ribbon(m, tip, w * 0.7, 0.01, WHITE, WHITE, false));
+				}
+			}
+			case CLEAVE_READY -> { if (owner != null) {
+				Vec3 h = hand(owner, pt, Hand.RIGHT);
+				RandomSource r = RandomSource.create(mc.level.getGameTime() / 2 * 991L + f.id);
+				for (int i = 0; i < 3; i++) {
+					Vec3 along = unit(r).scale(0.16 + 0.14 * r.nextDouble()), o = h.add(unit(r).scale(0.1));
+					ribbon(o.subtract(along), o.add(along), 0.03, 0.004, alpha(0xFF2030, 0.9), alpha(0xFF2030, 0.4), true);
+					over(() -> ribbon(o.subtract(along), o.add(along), 0.012, 0.002, WHITE, WHITE, false));
+				}
+			} }
+			case GUARD -> { if (owner != null) {
+				// size 1 = braced, 2 = just took a blow
+				Vec3 o = owner.getPosition(pt);
+				double hit = Math.max(0, stage - 1);
+				Vec3 u = new Vec3(1, 0, 0), v = new Vec3(0, 0, 1);
+				ring(o.add(0, 0.04, 0), u, v, 0.55, 0.8 + 0.5 * hit, alpha(c, 0.35 + 0.6 * hit), alpha(c, 0), 28, true);
+				if (!ClientFx.firstPerson(owner)) {
+					glow(o.add(0, 0.8, 0), 1.15, alpha(c, 0.03 + 0.35 * hit), alpha(c, 0.2 + 0.6 * hit), true);
+					for (int i = 0; i < 2; i++) {
+						double k = (t * 0.03 + i * 0.5) % 1;
+						ring(o.add(0, 0.1 + 1.4 * k, 0), u, v, 0.5, 0.58, alpha(c, 0.6 * Math.sin(Math.PI * k)), alpha(c, 0), 28, true);
+					}
+				}
+			} }
+			case FISTS -> { if (owner != null && !owner.isInvisible()) trails(owner, pt, c); if (owner != null && !owner.isInvisible()) for (int i = -1; i <= 1; i += 2) {
+				Vec3 h = fist(owner, pt, i > 0);
+				// seen from inside, it must not hide the fight
+				boolean own = ClientFx.firstPerson(owner);
+				double r = own ? 0.07 : (giant(owner) ? 2 : 1) * 0.17 + 0.02 * Math.sin(t * 0.7 + i), big = own ? 0.4 : 1;
+				glow(h, r, alpha(c, 0.55 * big), alpha(c, 0), true);
+				glow(h, r * 2.1, alpha(c, 0.4 * big), alpha(c, 0), true);
+				RandomSource rnd = RandomSource.create(f.id * 31L + i);
+				for (int j = 0; j < 5; j++) {
+					double k = (t * 0.09 + rnd.nextDouble()) % 1, a = rnd.nextDouble() * 6.283;
+					Vec3 o = h.add(Math.cos(a) * 0.1 * big, (-0.05 + 0.3 * k) * big, Math.sin(a) * 0.1 * big);
+					ribbon(o, o.add(0, 0.16 * (1 - k) * big, 0), 0.045 * (1 - k) * big, 0.005, alpha(mix(c, WHITE, 0.4), 0.8 * (1 - k)), alpha(c, 0), true);
+				}
+			} }
+			case SIGN -> { if (owner != null) {
+				Vec3 h = ClientFx.firstPerson(owner) ? seen(new Vec3(0, -0.13, -0.8)) : hand(owner, pt, Hand.FRONT).add(0, -0.15, 0);
+				double a = 1 - life, r = (ClientFx.firstPerson(owner) ? 0.16 : 0.42) * out(t / 5);
+				Vec3[] b = basis(facing(h));
+				glow(h, r * 1.3, alpha(c, 0.55 * a), alpha(c, 0), true);
+				ring(h, b[0], b[1], r, r * 1.12, alpha(mix(c, WHITE, 0.6), 0.9 * a), alpha(c, 0), 28, true);
+			} }
+			case IMPACT -> {
+				Vec3[] b = basis(facing(f.pos));
+				// a hand is a stroke, a foot a ring, a sweep a circle on the ground; only the last blow of a chain bursts
+				double a = 1 - life, r = f.size * out(t / 2.5);
+				int look = (int) f.side.x, in = mix(c, WHITE, 0.7);
+				glow(f.pos, r * (look < 2 ? 0.22 : 0.3), alpha(WHITE, a), alpha(c, 0), true);
+				if (look < 2) {
+					Vec3 s = b[0].scale(look == 0 ? 0.75 : -0.75).add(b[1].scale(0.65));
+					ribbon(f.pos.subtract(s.scale(r * 1.3)), f.pos, 0.01, 0.1 * a, alpha(c, 0), alpha(in, a), true);
+					ribbon(f.pos, f.pos.add(s.scale(r * 1.3)), 0.1 * a, 0.01, alpha(in, a), alpha(c, 0), true);
+				} else if (look == 3) ring(f.pos, new Vec3(1, 0, 0), new Vec3(0, 0, 1), r * 1.1, r * 1.5, alpha(c, 0), alpha(in, 0.8 * a), 32, true);
+				else ring(f.pos, b[0], b[1], r * 0.72, r * 0.8, alpha(c, 0), alpha(in, 0.7 * a), 28, true);
+				if (look == 4) {
+					ring(f.pos.add(f.dir.scale(0.5 * out(life))), b[0], b[1], r * 1.05, r * 1.12, alpha(c, 0), alpha(in, 0.5 * a), 32, true);
+					rays(f.pos, r * 1.3, 8, c, 0.6 * a, f.id);
+				}
+			}
+			case STREAK -> {
+				// the number of the streak, thrown up like sparks
+				RandomSource rnd = RandomSource.create(f.id * 77L);
+				double a = Math.min(1, left / 10);
+				for (int i = 0; i < 7; i++) {
+					double an = i * 0.9 + rnd.nextDouble(), sp = i == 0 ? 0 : 0.05 + 0.07 * rnd.nextDouble(), up = 0.16 + 0.12 * rnd.nextDouble();
+					Vec3 o = f.pos.add(Math.cos(an) * sp * t, up * t - 0.0042 * t * t, Math.sin(an) * sp * t);
+					number(o, Math.round(f.size), i == 0 ? 0.09 : 0.045 + 0.02 * rnd.nextDouble(), a, c);
 				}
 			}
 			case BLACK_FLASH_READY -> { if (owner != null) blackLightning(hand(owner, pt, Hand.RIGHT), 0.35, 4, 0.03, 1, mc.level.getGameTime()); }
@@ -165,13 +330,10 @@ final class FxRenderer {
 			case DOMAIN_VOID -> domainVoid(f, t, left);
 			case DOMAIN_SHRINE -> domainShrine(f, t, left, flick);
 			case CHARGE -> aura(owner, pt, t, c, 0.8);
-			case SSJ -> {
-				aura(owner, pt, t, c, 0.65);
-				if (owner instanceof LivingEntity l && !ClientFx.firstPerson(owner)) {
-					hair(l, pt);
-					if (flick % 9 < 3) sparks(owner.getPosition(pt).add(0, 1, 0), 0.9, 3, 0.025, alpha(0xA0E0FF, 0.9), flick, true);
-				}
-			}
+			case MAX -> { if (owner != null) {
+				aura(owner, pt, t, c, f.size > 2 ? 1 : 0.7);
+				blackLightning(owner.getPosition(pt).add(0, 1, 0), f.size > 2 ? 1.5 : 1.1, f.size > 2 ? 5 : 2, 0.03, 0.9, flick);
+			} }
 			case KAME_CHARGE -> { if (owner != null) {
 				Vec3 h = hand(owner, pt, Hand.HIP);
 				double k = k0, r = 0.07 + 0.38 * k;
@@ -179,27 +341,7 @@ final class FxRenderer {
 				rays(h, r * 5, 8, c, 0.6, t);
 				if (k > 0.97) sparks(h, 0.7, 4, 0.02, alpha(0xBFF0FF, 1), flick, true);
 			} }
-			case KAME_BEAM -> { if (owner != null) {
-				Vec3 a = hand(owner, pt, Hand.FRONT), look = owner.getViewVector(pt), eye = owner.getEyePosition(pt);
-				double len = Math.min(90, 6 * (t + 1));
-				Vec3 b = mc.level.clip(new ClipContext(eye, eye.add(look.scale(len)), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, owner)).getLocation();
-				double w = f.size * Math.min(1, left / 8) * (1 + 0.06 * Math.sin(t * 2.3)), s = Math.min(0.35, w);
-				Vec3 neck = a.lerp(b, Math.min(1, (ClientFx.firstPerson(owner) ? 7.0 : 3.0) / Math.max(3, a.distanceTo(b))));
-				tube(a, neck, s, w * 0.8, alpha(c, 0.75), alpha(c, 0.75), 16, false);
-				tube(neck, b, w * 0.8, w * 0.8, alpha(c, 0.75), alpha(c, 0.75), 16, false);
-				tube(a, neck, s * 0.5, w * 0.45, alpha(WHITE, 0.9), alpha(WHITE, 0.9), 12, false);
-				tube(neck, b, w * 0.45, w * 0.45, alpha(WHITE, 0.9), alpha(WHITE, 0.9), 12, false);
-				ribbon(a, neck, s * 2, w * 2.2, alpha(c, 0.7), alpha(c, 0.7), true);
-				ribbon(neck, b, w * 2.2, w * 2.2, alpha(c, 0.7), alpha(c, 0.7), true);
-				if (!ClientFx.firstPerson(owner)) ball(a, s * 1.5, c, 1);
-				ball(b, w * 1.7, c, 0.9);
-				rays(b, w * 5, 10, c, 0.6, t);
-				double run = (t * 2.5) % 5;
-				for (double d = run; d < a.distanceTo(b); d += 5) {
-					Vec3[] u = basis(look);
-					ring(a.add(b.subtract(a).normalize().scale(d)), u[0], u[1], w * 0.85, w * 1.35, alpha(0xE0F8FF, 0.6), alpha(c, 0), 20, true);
-				}
-			} }
+			case KAME_BEAM, BLACK_BEAM -> { if (owner != null) beam(mc, f, owner, t, pt, left); }
 			case KI -> {
 				ball(at, f.size * 0.8, c, 1);
 				trail(at, f.dir, 2.5, f.size * 0.7, c, t);
@@ -281,12 +423,48 @@ final class FxRenderer {
 					over(() -> ribbon(b, tip, 0.24, 0.02, alpha(0x050003, a), alpha(0x050003, 0.7 * a), false));
 				}
 			}
+			default -> {
+				if (f.kind.domain()) Scenes.draw(f, t, left, flick);
+				else FxArts.draw(f, owner, t, pt, life, left, stage, flick);
+			}
 		}
 	}
 
 	// ---- composite drawings ----
 
-	private static void swirl(Vec3 at, double r, double spin, int color, int arms, int dir) {
+	/** Two colours: the body and its heart, white or, for the black beam, darkness ringed with light. */
+	private static void beam(Minecraft mc, Fx f, Entity owner, float t, float pt, double left) {
+		boolean black = f.kind == FxKind.BLACK_BEAM;
+		int c = f.color, core = black ? 0xFF050208 : WHITE;
+		Vec3 a = hand(owner, pt, Hand.FRONT), look = owner.getViewVector(pt), eye = owner.getEyePosition(pt);
+		double len = Math.min(90, 6 * (t + 1));
+		Vec3 b = mc.level.clip(new ClipContext(eye, eye.add(look.scale(len)), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, owner)).getLocation();
+		double w = f.size * Math.min(1, left / 8) * (1 + 0.06 * Math.sin(t * 2.3)), s = Math.min(0.35, w);
+		Vec3 neck = a.lerp(b, Math.min(1, (ClientFx.firstPerson(owner) ? 7.0 : 3.0) / Math.max(3, a.distanceTo(b))));
+		tube(a, neck, s, w * 0.8, alpha(c, 0.75), alpha(c, 0.75), 16, false);
+		tube(neck, b, w * 0.8, w * 0.8, alpha(c, 0.75), alpha(c, 0.75), 16, false);
+		tube(a, neck, s * 0.5, w * 0.45, alpha(core, 0.9), alpha(core, 0.9), 12, false);
+		tube(neck, b, w * 0.45, w * 0.45, alpha(core, 0.9), alpha(core, 0.9), 12, false);
+		ribbon(a, neck, s * 2, w * 2.2, alpha(c, 0.7), alpha(c, 0.7), true);
+		ribbon(neck, b, w * 2.2, w * 2.2, alpha(c, 0.7), alpha(c, 0.7), true);
+		if (!ClientFx.firstPerson(owner)) ball(a, s * 1.5, c, 1);
+		ball(b, w * 1.7, c, 0.9);
+		rays(b, w * 5, 10, c, 0.6, t);
+		double run = (t * 2.5) % 5;
+		for (double d = run; d < a.distanceTo(b); d += 5) {
+			Vec3[] u = basis(look);
+			ring(a.add(b.subtract(a).normalize().scale(d)), u[0], u[1], w * 0.85, w * 1.35, alpha(mix(c, WHITE, 0.8), 0.6), alpha(c, 0), 20, true);
+		}
+		if (!black) return;
+		over(() -> {
+			tube(a, neck, s * 0.7, w * 0.6, 0xF0050208, 0xF0050208, 14, false);
+			tube(neck, b, w * 0.6, w * 0.6, 0xF0050208, 0xF0050208, 14, false);
+			glow(b, w * 1.3, 0xFF050208, 0x90050208, false);
+		});
+		blackLightning(b, w * 3, 8, 0.05, 1, f.age);
+	}
+
+	static void swirl(Vec3 at, double r, double spin, int color, int arms, int dir) {
 		Vec3[] b = basis(facing(at));
 		for (int i = 0; i < arms; i++) {
 			Vec3 p = null;
@@ -299,7 +477,7 @@ final class FxRenderer {
 		}
 	}
 
-	private static void arc(Vec3 at, Vec3 u, Vec3 v, double r, double angle, double w, int color) {
+	static void arc(Vec3 at, Vec3 u, Vec3 v, double r, double angle, double w, int color) {
 		Vec3 p = at.add(u.scale(r));
 		for (int i = 1; i <= 8; i++) {
 			double a = angle * i / 8;
@@ -309,12 +487,12 @@ final class FxRenderer {
 		}
 	}
 
-	private static void trail(Vec3 at, Vec3 dir, double len, double w, int color, double t) {
+	static void trail(Vec3 at, Vec3 dir, double len, double w, int color, double t) {
 		Vec3 back = at.subtract(dir.normalize().scale(Math.min(len, 1 + t * dir.length())));
 		ribbon(at, back, w, w * 0.1, alpha(color, 0.8), alpha(color, 0), true);
 	}
 
-	private static void rays(Vec3 at, double r, int n, int color, double a, double t) {
+	static void rays(Vec3 at, double r, int n, int color, double a, double t) {
 		RandomSource rnd = RandomSource.create(n * 77L);
 		Vec3[] b = basis(facing(at));
 		for (int i = 0; i < n; i++) {
@@ -334,7 +512,7 @@ final class FxRenderer {
 		sparks(at, r * 1.05, 5, 0.012 * r, alpha(0xD0F8FF, 0.9), flick, true);
 	}
 
-	private static void blackLightning(Vec3 at, double r, int n, double w, double a, long seed) {
+	static void blackLightning(Vec3 at, double r, int n, double w, double a, long seed) {
 		sparks(at, r, n, w * 1.8, alpha(0xFF0018, 0.9 * a), seed, true);
 		over(() -> sparks(at, r, n, w * 1.1, alpha(0x080000, a), seed, false));
 	}
@@ -390,18 +568,26 @@ final class FxRenderer {
 		}
 	}
 
-	private static void dome(Vec3 at, double r, int low, int high) {
+	static void dome(Vec3 at, double r, int low, int high) {
 		sphere(at, r, (a, b, c, d, y) -> quad(a, mix(low, high, y), b, mix(low, high, y), c, mix(low, high, y), d, mix(low, high, y)));
 	}
 
-	private interface Patch { void add(Vec3 a, Vec3 b, Vec3 c, Vec3 d, double height); }
+	interface Patch { void add(Vec3 a, Vec3 b, Vec3 c, Vec3 d, double height); }
 
-	private static void sphere(Vec3 at, double r, Patch p) {
+	private static Vec3 near(Vec3 p, double far) {
+		Vec3 to = p.subtract(Draw.camera);
+		double d = to.horizontalDistance();
+		return d > far ? Draw.camera.add(to.scale(far / d)) : p;
+	}
+
+	static void sphere(Vec3 at, double r, Patch p) {
 		int n = 32, m = 16;
 		Vec3[][] v = new Vec3[m + 1][n + 1];
+		// from inside, a wall further than the fog is drawn closer: it looks the same, but can be seen
+		double far = Draw.camera.distanceTo(at) < r ? Minecraft.getInstance().options.getEffectiveRenderDistance() * 13.0 : 1e9;
 		for (int i = 0; i <= m; i++) for (int j = 0; j <= n; j++) {
 			double e = Math.PI * (i / (double) m - 0.5), a = Math.PI * 2 * j / n;
-			v[i][j] = at.add(Math.cos(e) * Math.cos(a) * r, Math.sin(e) * r, Math.cos(e) * Math.sin(a) * r);
+			v[i][j] = near(at.add(Math.cos(e) * Math.cos(a) * r, Math.sin(e) * r, Math.cos(e) * Math.sin(a) * r), far);
 		}
 		for (int i = 0; i < m; i++) for (int j = 0; j < n; j++) p.add(v[i][j], v[i][j + 1], v[i + 1][j + 1], v[i + 1][j], Math.abs(i * 2.0 / m - 1));
 	}
@@ -434,21 +620,38 @@ final class FxRenderer {
 	}
 
 	/** Cheap star: a small diamond. */
-	private static void glow4(Vec3 at, double r, int color) {
+	static void glow4(Vec3 at, double r, int color) {
 		Vec3[] b = basis(facing(at));
 		Vec3 u = b[0].scale(r), v = b[1].scale(r);
 		lightQuad(at.add(u), alpha(color, 0), at.add(v), color, at.subtract(u), alpha(color, 0), at.subtract(v), color);
 	}
 
-	private interface Tile { void add(Vec3 a, Vec3 b, Vec3 c, Vec3 d); }
+	interface Tile { void add(Vec3 a, Vec3 b, Vec3 c, Vec3 d); }
 
-	private static void floor(Fx f, double r, Tile tile) {
+	static void floor(Fx f, double r, Tile tile) {
 		if (f.floor == null) return;
-		for (int i = 0; i < f.floor.length; i += 3) {
-			double x = f.floor[i], y = f.floor[i + 1] + 0.03, z = f.floor[i + 2], dx = x + 0.5 - f.pos.x, dz = z + 0.5 - f.pos.z;
-			if (dx * dx + dz * dz > r * r) continue;
-			tile.add(new Vec3(x, y, z), new Vec3(x, y, z + 1), new Vec3(x + 1, y, z + 1), new Vec3(x + 1, y, z));
+		// domains on top of one another: the newest shows
+		double up = 0.03;
+		var cam = Minecraft.getInstance().gameRenderer.getMainCamera();
+		Vec3 eye = cam.position();
+		var ahead = cam.forwardVector();
+		for (Fx o : ClientFx.ACTIVE.values()) if (o.floor != null && o.id < f.id) up += 0.02;
+		for (int i = 0; i < f.single.length; i += 3) tile(f, r, tile, eye, ahead, f.single[i], f.single[i + 1] + up, f.single[i + 2], 1);
+		for (int i = 0; i < f.square.length; i += 3) {
+			int x = f.square[i], z = f.square[i + 2];
+			double y = f.square[i + 1] + up, dx = x + 2 - eye.x, dz = z + 2 - eye.z;
+			// far away nobody sees the tiles of a square
+			if (dx * dx + dz * dz > 28 * 28) tile(f, r, tile, eye, ahead, x, y, z, 4);
+			else for (int k = 0; k < 16; k++) tile(f, r, tile, eye, ahead, x + (k & 3), y, z + (k >> 2), 1);
 		}
+	}
+
+	private static void tile(Fx f, double r, Tile tile, Vec3 eye, org.joml.Vector3fc ahead, double x, double y, double z, int n) {
+		double dx = x + n / 2.0 - f.pos.x, dz = z + n / 2.0 - f.pos.z;
+		if (dx * dx + dz * dz > r * r) return;
+		// not what is behind the eye
+		if ((x - eye.x) * ahead.x() + (y - eye.y) * ahead.y() + (z - eye.z) * ahead.z() < -2 - n) return;
+		tile.add(new Vec3(x, y, z), new Vec3(x, y, z + n), new Vec3(x + n, y, z + n), new Vec3(x + n, y, z));
 	}
 
 	private static void domainShrine(Fx f, float t, double left, long flick) {
@@ -501,7 +704,7 @@ final class FxRenderer {
 	}
 
 	/** Pagoda roof: slopes with raised corners. */
-	private static void roof(Vec3 o, Vec3 x, Vec3 z, double y, double w, double d, int color) {
+	static void roof(Vec3 o, Vec3 x, Vec3 z, double y, double w, double d, int color) {
 		Vec3[] low = new Vec3[4], high = new Vec3[4];
 		int[][] s = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
 		for (int i = 0; i < 4; i++) {

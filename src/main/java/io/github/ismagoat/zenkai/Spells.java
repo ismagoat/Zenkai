@@ -27,11 +27,8 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.decoration.Mannequin;
 import net.minecraft.world.entity.item.ItemEntity;
-import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.component.ResolvableProfile;
 import net.minecraft.world.level.block.BaseFireBlock;
-import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -44,12 +41,15 @@ final class Spells {
 
 	static void cast(ServerPlayer p, Spell s, Engine.Data d) {
 		ServerLevel level = p.level();
-		Vec3 eye = p.getEyePosition(), look = p.getLookAngle();
+		Vec3 eye = p.getEyePosition(), look = Engine.look(p);
 		switch (s) {
 			case INFINITY -> infinity(p, true);
+			case CLEAVE -> {
+				d.cleave = 200;
+				d.cleaveFx = newFx();
+				sound(level, eye, SoundEvents.PLAYER_ATTACK_SWEEP, 1, 0.5F);
+			}
 			case BLACK_FLASH -> {
-				d.blackFlash = 200;
-				d.flashFx = newFx();
 				sound(level, eye, SoundEvents.TRIDENT_THUNDER.value(), 0.5F, 2);
 			}
 			case HEAL -> {
@@ -62,23 +62,27 @@ final class Spells {
 				attached(p, FxKind.HEAL, s, 30);
 				sound(level, eye, SoundEvents.TOTEM_USE, 0.6F, 1.6F);
 			}
-			case DOMAIN_VOID -> domainVoid(p);
-			case DOMAIN_SHRINE -> domainShrine(p);
-			case SUPER_SAIYAN -> {
-				saiyan(p, true);
-				p.heal(20);
-				fx(level, FxKind.SHOCKWAVE, newFx(), null, p.position().add(0, 1, 0), Vec3.ZERO, 8, s.color, 0, 12);
-				for (LivingEntity t : around(p, p.position(), 8)) {
-					Vec3 out = t.position().subtract(p.position());
-					move(t, (out.lengthSqr() < 1e-4 ? look : out.normalize()).scale(1.5).add(0, 0.5, 0));
-				}
-				sound(level, eye, SoundEvents.TRIDENT_THUNDER.value(), 2, 1.1F);
-				sound(level, eye, SoundEvents.ENDER_DRAGON_GROWL, 0.7F, 1.6F);
-			}
+			case GASH -> gash(p);
+			case DISSECTION -> dissection(p);
+			case BLOOD_ARMOR -> Blood.armor(p, d);
+			case HEAL_OTHER, SUTURE, TRANSFUSION, ABSORB, RECALL, GRACE, HALT, UNDO, FROST, PARALYSIS, DROUGHT, ATTRACTION, SWALLOW -> Inverse.cast(p, s, d);
+			case PORTALS -> Doors.open(p);
+			case BARRIER -> Barrier.shell(p, true);
+			case ZONE -> Barrier.zone(p);
+			case EXTRACT, ARISE, DARKNESS -> Shadow.cast(p, s, d);
+			case WATER, EARTH -> Avatar.cast(p, s);
+			case WATER_PRISON -> Elements.prison(p);
+			case DODGE, LEVITATE, BREATH -> End.cast(p, s, d);
+			case MIRROR, DEFENSE, REQUIEM -> Judgement.cast(p, s, d);
+			case FLASHBANG, HASTE, HOLOGRAM -> Light.cast(p, s);
+			case MANIPULATE, CHEAT, CORRUPT -> Digital.cast(p, s, d);
 			case TELEPORT -> teleport(p);
 			case CLONES -> clones(p);
 			case AMATERASU -> amaterasu(p);
-			default -> throw new IllegalStateException(s + " is a charged attack");
+			default -> {
+				if (!s.domain()) throw new IllegalStateException(s + " is a charged attack");
+				Domains.cast(p, s, 1);
+			}
 		}
 	}
 
@@ -86,7 +90,7 @@ final class Spells {
 
 	static void blackFlash(ServerPlayer p, LivingEntity t) {
 		ServerLevel level = p.level();
-		Vec3 at = t.getBoundingBox().getCenter(), look = p.getLookAngle();
+		Vec3 at = t.getBoundingBox().getCenter(), look = Engine.look(p);
 		hit(p, t, 45);
 		move(t, new Vec3(look.x * 2.6, 0.6, look.z * 2.6));
 		fx(level, FxKind.BLACK_FLASH, newFx(), p, at, look, 3.5F, Spell.BLACK_FLASH.color, 0, 14);
@@ -94,70 +98,75 @@ final class Spells {
 		sound(level, at, SoundEvents.LIGHTNING_BOLT_IMPACT, 2, 0.7F);
 		sound(level, at, SoundEvents.TRIDENT_THUNDER.value(), 1.5F, 1.4F);
 		// landing one puts the sorcerer "in the zone"
-		Data d = data(p);
-		d.energy = Math.min(Config.maxEnergy, d.energy + 150);
+		giveEnergy(p, 150);
 	}
 
-	private static void domainVoid(ServerPlayer p) {
+	/** By touch, and adapts to its victim: death for whoever has less health left than the caster, a deep gash for the others. */
+	static void cleave(ServerPlayer p, LivingEntity t) {
 		ServerLevel level = p.level();
-		Vec3 c = p.position(), ahead = flat(p);
-		int id = newFx(), life = 220;
-		float r = 17;
-		sound(level, c, SoundEvents.END_PORTAL_SPAWN, 2, 0.6F);
-		run(p, life, t -> {
-			if (t % 20 == 0) fx(level, FxKind.DOMAIN_VOID, id, p, c, ahead, r, Spell.DOMAIN_VOID.color, t, life);
-			if (t < 12) return true;
-			for (LivingEntity e : around(p, c, r)) {
-				// too much information: the mind stops
-				e.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 10, 9, false, false));
-				e.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 10, 9, false, false));
-				if (e instanceof Mob m) { m.setTarget(null); m.getNavigation().stop(); }
-				move(e, new Vec3(0, Math.min(0, e.getDeltaMovement().y), 0));
-				if (t % 20 == 0) hit(p, e, 6);
-			}
-			for (Projectile pr : level.getEntitiesOfClass(Projectile.class, AABB.ofSize(c, r * 2, r * 2, r * 2))) if (pr.getOwner() != p) move(pr, Vec3.ZERO);
-			return true;
-		}, () -> {
-			stopFx(level, id);
-			if (!p.isAlive()) return;
-			for (LivingEntity e : around(p, c, r)) hit(p, e, 40);
-			fx(level, FxKind.SHOCKWAVE, newFx(), null, c.add(0, 2, 0), Vec3.ZERO, r, Spell.DOMAIN_VOID.color, 0, 14);
-			sound(level, c, SoundEvents.RESPAWN_ANCHOR_DEPLETE.value(), 3, 0.5F);
+		boolean fatal = t.getHealth() <= p.getHealth() && !(t instanceof net.minecraft.world.entity.player.Player);
+		p.swing(InteractionHand.MAIN_HAND, true);
+		for (int i = 0; i < 6; i++) later(p, i, () -> {
+			fx(level, FxKind.SLASH_HIT, newFx(), null, t.getBoundingBox().getCenter(), Vec3.ZERO, t.getBbHeight() * 1.7F, Spell.CLEAVE.color, 0, 8);
+			sound(level, t.position(), SoundEvents.PLAYER_ATTACK_SWEEP, 1.5F, 0.6F + p.getRandom().nextFloat());
+		});
+		later(p, 6, () -> {
+			hit(p, t, fatal ? 100 + t.getMaxHealth() * 20 : Math.min(90, t.getMaxHealth() * 0.4F));
+			sound(level, t.position(), SoundEvents.PLAYER_ATTACK_CRIT, 2, 0.5F);
 		});
 	}
 
-	private static void domainShrine(ServerPlayer p) {
-		ServerLevel level = p.level();
-		Vec3 c = p.position(), back = flat(p).scale(-1);
-		RandomSource rnd = p.getRandom();
-		int id = newFx(), life = 220;
-		float r = 24;
-		sound(level, c, SoundEvents.WITHER_SPAWN, 1.5F, 0.6F);
-		run(p, life, t -> {
-			if (t % 20 == 0) fx(level, FxKind.DOMAIN_SHRINE, id, p, c, back, r, Spell.DOMAIN_SHRINE.color, t, life);
-			if (t < 20) return true;
-			if (t % 5 == 0) {
-				int n = 0;
-				for (LivingEntity e : around(p, c, r)) {
-					if (n++ >= 16) break;
-					hit(p, e, 9);
-					fx(level, FxKind.SLASH_HIT, newFx(), null, e.getBoundingBox().getCenter(), Vec3.ZERO, e.getBbHeight() * 1.3F, 0xFFFFD0D0, 0, 7);
+	/** Everybody in front of the caster, close enough and in sight. */
+	static List<LivingEntity> before(ServerPlayer p, double range, double angle) {
+		Vec3 eye = p.getEyePosition(), look = Engine.look(p);
+		double cos = Math.cos(Math.toRadians(angle));
+		List<LivingEntity> list = around(p, eye, range);
+		list.removeIf(t -> {
+			Vec3 d = t.getBoundingBox().getCenter().subtract(eye);
+			return d.length() > 2.5 && d.normalize().dot(look) < cos || !p.hasLineOfSight(t);
+		});
+		return list;
+	}
+
+	/** The strong ones: a deep cut that goes on bleeding. */
+	private static void gash(ServerPlayer p) {
+		List<LivingEntity> list = before(p, 14, 60);
+		list.removeIf(t -> t.getHealth() <= p.getHealth());
+		if (list.isEmpty()) { refund(p, Spell.GASH, "no_stronger"); return; }
+		p.swing(InteractionHand.MAIN_HAND, true);
+		for (LivingEntity t : list) {
+			slashes(p, t, 2, 0);
+			hit(p, t, Math.min(60, t.getMaxHealth() * 0.25F));
+			t.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 120, 2, false, false));
+			run(p, 121, k -> {
+				if (!t.isAlive()) return false;
+				if (k > 0 && k % 20 == 0) {
+					hit(p, t, 4);
+					slashes(p, t, 1, 0);
 				}
-			}
-			if (t % 4 == 0) {
-				double a = rnd.nextDouble() * Math.PI * 2, dist = 6 + rnd.nextDouble() * (r - 6);
-				int x = (int) Math.floor(c.x + Math.cos(a) * dist), z = (int) Math.floor(c.z + Math.sin(a) * dist);
-				int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
-				if (Math.abs(y - c.y) < r) {
-					Vec3 cut = new Vec3(Math.cos(a * 7), 0, Math.sin(a * 7));
-					// a trench, not a round hole; the shrine side stays whole
-					if (cut.lengthSqr() > 0 && new Vec3(x - c.x, 0, z - c.z).normalize().dot(back) < 0.8)
-						for (int k = -3; k <= 3; k++) carve(p, new Vec3(x + 0.5, y - 0.3, z + 0.5).add(cut.scale(k)), 1.1, false);
-				}
-				sound(level, new Vec3(x, y, z), SoundEvents.PLAYER_ATTACK_SWEEP, 1.5F, 0.6F + rnd.nextFloat());
-			}
-			return true;
-		}, () -> stopFx(level, id));
+				return true;
+			}, null);
+		}
+	}
+
+	/** The weak ones: every creature with no more life than the caster falls to pieces. Players are only gashed. */
+	private static void dissection(ServerPlayer p) {
+		List<LivingEntity> list = before(p, 16, 60);
+		list.removeIf(t -> t.getHealth() > p.getHealth());
+		if (list.isEmpty()) { refund(p, Spell.DISSECTION, "no_weaker"); return; }
+		p.swing(InteractionHand.MAIN_HAND, true);
+		for (int i = 0; i < list.size(); i++) {
+			LivingEntity t = list.get(i);
+			slashes(p, t, 4, i);
+			later(p, i + 5, () -> hit(p, t, t instanceof net.minecraft.world.entity.player.Player ? 25 : 100 + t.getMaxHealth() * 20));
+		}
+	}
+
+	private static void slashes(ServerPlayer p, LivingEntity t, int n, int delay) {
+		for (int i = 0; i < n; i++) later(p, delay + i, () -> {
+			fx(p.level(), FxKind.SLASH_HIT, newFx(), null, t.getBoundingBox().getCenter(), Vec3.ZERO, t.getBbHeight() * 1.6F, Spell.DISSECTION.color, 0, 8);
+			sound(p.level(), t.position(), SoundEvents.PLAYER_ATTACK_SWEEP, 1.2F, 0.6F + p.getRandom().nextFloat());
+		});
 	}
 
 	// ---- Dragon Ball Z ----
@@ -178,13 +187,12 @@ final class Spells {
 			}
 		} else {
 			Vec3 eye = p.getEyePosition();
-			BlockHitResult h = clip(p, eye, eye.add(p.getLookAngle().scale(90)));
+			BlockHitResult h = clip(p, eye, eye.add(look(p).scale(90)));
 			Vec3 n = Vec3.atLowerCornerOf(h.getDirection().getUnitVec3i());
 			to = room(p, h.getType() == HitResult.Type.MISS ? h.getLocation() : h.getLocation().add(n.scale(0.6)));
 		}
 		if (to == null) {
-			Data d = data(p);
-			d.energy = Math.min(Config.maxEnergy, d.energy + Spell.TELEPORT.cost);
+			refund(p, Spell.TELEPORT);
 			return;
 		}
 		fx(level, FxKind.BLINK, newFx(), null, old, Vec3.ZERO, 1, Spell.TELEPORT.color, 0, 10);
@@ -197,7 +205,7 @@ final class Spells {
 	}
 
 	/** Free spot for the player at or just above a point, or null. */
-	private static Vec3 room(ServerPlayer p, Vec3 at) {
+	static Vec3 room(ServerPlayer p, Vec3 at) {
 		for (double up = 0; up <= 3; up += 0.5) {
 			Vec3 v = at.add(0, up, 0);
 			if (p.level().noCollision(p, p.getBoundingBox().move(v.subtract(p.position())))) return v;
@@ -210,24 +218,15 @@ final class Spells {
 	private static void clones(ServerPlayer p) {
 		ServerLevel level = p.level();
 		List<Mannequin> list = new ArrayList<>();
-		for (int i = 0; i < 5; i++) {
-			double a = Math.toRadians(p.getYRot() + 72 * i);
+		boolean more = Progress.perk(p, Art.CLONAGE, 40);
+		int n = more ? 9 : 5;
+		for (int i = 0; i < n; i++) {
+			double a = Math.toRadians(p.getYRot() + 360.0 / n * i);
 			Vec3 at = room(p, p.position().add(Math.cos(a) * 1.8, 0, Math.sin(a) * 1.8));
 			if (at == null) at = p.position();
-			Mannequin m = Mannequin.create(EntityType.MANNEQUIN, level);
+			Mannequin m = copy(p, at);
 			if (m == null) continue;
-			((MannequinAccessor) m).zenkai$setProfile(ResolvableProfile.createResolved(p.getGameProfile()));
-			((MannequinAccessor) m).zenkai$setHideDescription(true);
-			m.snapTo(at.x, at.y, at.z, p.getYRot(), 0);
-			m.setYHeadRot(p.getYRot());
-			m.addTag(CLONE_TAG);
-			for (var slot : net.minecraft.world.entity.EquipmentSlot.values()) {
-				m.setItemSlot(slot, p.getItemBySlot(slot).copy());
-			}
-			LIVE_CLONES.add(m.getUUID());
-			level.addFreshEntity(m);
 			list.add(m);
-			fx(level, FxKind.POOF, newFx(), null, at, Vec3.ZERO, 1, -1, 0, 8);
 		}
 		sound(level, p.position(), SoundEvents.ILLUSIONER_MIRROR_MOVE, 2, 1);
 		Map<Mannequin, LivingEntity> targets = new HashMap<>();
@@ -245,7 +244,7 @@ final class Spells {
 					double best = 1e9;
 					for (LivingEntity e : around(p, m.position(), 20)) {
 						// hostile first, and spread over the enemies; peaceful animals are left alone
-						if (!(e instanceof net.minecraft.world.entity.monster.Enemy) && p.getLastHurtMob() != e && p.getLastHurtByMob() != e) continue;
+						if (!foe(p, e)) continue;
 						double d = e.distanceTo(m) + (targets.containsValue(e) ? 6 : 0);
 						if (d < best) { best = d; foe = e; }
 					}
@@ -267,7 +266,7 @@ final class Spells {
 				}
 				if (foe != null && dist < stop + 1 && Math.abs(d.y) < 3 && (t + i * 3) % 10 == 0) {
 					m.swing(InteractionHand.MAIN_HAND, true);
-					hit(p, foe, 7);
+					hit(p, foe, more ? 10 : 7);
 				}
 				if (foe == null && dist > 30) m.teleportTo(p.getX(), p.getY(), p.getZ());
 				m.resetFallDistance();
@@ -276,7 +275,30 @@ final class Spells {
 		}, () -> list.forEach(m -> vanish(level, m)));
 	}
 
-	private static void vanish(ServerLevel level, Mannequin m) {
+	/** A double of the caster, with the same skin and equipment. */
+	static Mannequin copy(ServerPlayer p, Vec3 at) {
+		ServerLevel level = p.level();
+		Mannequin m = Mannequin.create(EntityType.MANNEQUIN, level);
+		if (m == null) return null;
+		((MannequinAccessor) m).zenkai$setProfile(p instanceof Ghost g ? skin(g.art) : ResolvableProfile.createResolved(p.getGameProfile()));
+		((MannequinAccessor) m).zenkai$setHideDescription(true);
+		m.snapTo(at.x, at.y, at.z, p.getYRot(), 0);
+		m.setYHeadRot(p.getYRot());
+		m.addTag(CLONE_TAG);
+		for (var slot : net.minecraft.world.entity.EquipmentSlot.values()) m.setItemSlot(slot, p.getItemBySlot(slot).copy());
+		LIVE_CLONES.add(m.getUUID());
+		level.addFreshEntity(m);
+		fx(level, FxKind.POOF, newFx(), null, at, Vec3.ZERO, 1, -1, 0, 8);
+		return m;
+	}
+
+	private static ResolvableProfile skin(Art a) {
+		var json = new com.google.gson.JsonObject();
+		json.addProperty("texture", "zenkai:entity/boss/" + a.id);
+		return ResolvableProfile.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE, json).getOrThrow();
+	}
+
+	static void vanish(ServerLevel level, Mannequin m) {
 		fx(level, FxKind.POOF, newFx(), null, m.position(), Vec3.ZERO, 1, -1, 0, 8);
 		sound(level, m.position(), SoundEvents.FIRE_EXTINGUISH, 0.5F, 1.4F);
 		LIVE_CLONES.remove(m.getUUID());
@@ -321,17 +343,18 @@ final class Spells {
 
 	/** A point in front of the chest, never inside a wall. */
 	static Vec3 front(ServerPlayer p, double dist) {
-		Vec3 eye = p.getEyePosition(), to = eye.add(p.getLookAngle().scale(dist)).add(0, -0.25, 0);
+		Vec3 eye = p.getEyePosition(), to = eye.add(look(p).scale(dist)).add(0, -0.25, 0);
 		BlockHitResult h = clip(p, eye, to);
-		return h.getType() == HitResult.Type.MISS ? to : h.getLocation().subtract(p.getLookAngle().scale(0.2));
+		return h.getType() == HitResult.Type.MISS ? to : h.getLocation().subtract(look(p).scale(0.2));
 	}
 
-	private static Vec3 flat(ServerPlayer p) {
-		return Vec3.directionFromRotation(0, p.getYRot());
+	static Vec3 flat(ServerPlayer p) {
+		Vec3 look = Engine.look(p);
+		return look.horizontalDistanceSqr() < 1e-4 ? Vec3.directionFromRotation(0, p.getYRot()) : look.horizontal().normalize();
 	}
 
 	static Vec3 right(ServerPlayer p) {
-		return Vec3.directionFromRotation(0, p.getYRot() + 90);
+		return flat(p).cross(new Vec3(0, 1, 0));
 	}
 
 	static void scatterFire(ServerPlayer p, Vec3 at, int r, int tries) {

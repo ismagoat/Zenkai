@@ -3,7 +3,7 @@
 	"id": "zenkai",
 	"version": "${version}",
 	"name": "Zenkai",
-	"description": "Lance des sorts inspirés de Jujutsu Kaisen, Dragon Ball Z et Naruto. Mod de fan, non officiel.",
+	"description": "Maîtrise un sort inné et ses techniques, inspirés de Jujutsu Kaisen, Dragon Ball Z et Naruto. Mod de fan, non officiel.",
 	"authors": ["ismagoat"],
 	"license": "MIT",
 	"icon": "assets/zenkai/icon.png",
